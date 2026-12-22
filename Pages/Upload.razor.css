@@ -7,9 +7,9 @@
     margin-bottom: 2px;
 }
 
-.hover {
-    border-style: solid;
-    background: rgba(0 255 0 20%);
+.file-drop-zone.hover {
+    outline: 3px solid;
+    background: rgb(0 255 0 / 20%);
 }
 
 .header {
