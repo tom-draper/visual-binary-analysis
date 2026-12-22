@@ -1,283 +1,288 @@
-using System.Text;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
-using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
-
 
 namespace visual_binary_analysis.Pages
 {
-    public enum TextEncoding
-    {
-        UTF8,
-        UTF7,
-        UTF32,
-        Unicode,
-        ASCII
-    }
-    public struct FileData(byte[] bytes)
-    {
-        public int PageIndex { get; set; } = 0;
-        static public int PageSize { get; set; } = 2048;
-        public List<Page> Pages { get; set; } = BuildPages(bytes, PageSize);
-        public static TextEncoding TextEncoding { get; set; } = TextEncoding.UTF8;
-
-        public readonly struct Page(byte[] bytes)
-        {
-            public byte[] Bytes { get; } = bytes;
-            public string[] Hex { get; } = BytesToHex(bytes);
-            public readonly string Text()
-            {
-                return TextEncoding switch
-                {
-                    TextEncoding.UTF8 => Encoding.UTF8.GetString(Bytes),
-                    TextEncoding.Unicode => Encoding.Unicode.GetString(Bytes),
-                    TextEncoding.ASCII => Encoding.ASCII.GetString(Bytes),
-                    TextEncoding.UTF32 => Encoding.UTF32.GetString(Bytes),
-                    _ => Encoding.UTF8.GetString(Bytes),
-                };
-            }
-        }
-
-
-        static private List<Page> BuildPages(byte[] bytes, int pageSize)
-        {
-            List<Page> pages = [];
-            for (int i = 0; i < bytes.Length; i += pageSize)
-            {
-                Page page = new(bytes[i..Math.Min(bytes.Length - 1, i + pageSize)]);
-                pages.Add(page);
-            }
-            return pages;
-        }
-
-        public readonly Page CurrentPage()
-        {
-            if (Pages.Count == 0)
-                return new Page([]);
-            return Pages[PageIndex];
-        }
-
-        public void SetPage(int pageNumber)
-        {
-            PageIndex = pageNumber;
-        }
-
-        public static void SetTextEncoding(TextEncoding encoding)
-        {
-            TextEncoding = encoding;
-        }
-
-        public readonly int ByteStartIndex()
-        {
-            return PageIndex * PageSize;
-        }
-
-        static private string[] BytesToHex(byte[] bytes)
-        {
-            return bytes.Select(b => b.ToString("X2")).ToArray();
-        }
-    }
-
-    public class Utils
-    {
-        public static string GetOpacity(string hex)
-        {
-            return "var(--byte-" + hex[0].ToString() + ")";
-        }
-    }
-
     public partial class Upload : IAsyncDisposable
     {
-        ElementReference fileDropContainer;
-        InputFile? inputFile;
+        private const long MaxFileSize = 1024L * 1024L * 1024L;
+        private const int ReadChunkSize = 8 * 1024 * 1024;
+        private const int MaxPageButtons = 50;
+        private const int PageButtonRadius = 10;
 
-        IJSObjectReference? _filePasteModule;
-        IJSObjectReference? _filePasteFunctionReference;
+        private static readonly (TextEncoding Encoding, string Label)[] Encodings =
+        [
+            (TextEncoding.UTF8, "UTF-8"),
+            (TextEncoding.UTF32, "UTF-32"),
+            (TextEncoding.Unicode, "Unicode"),
+            (TextEncoding.ASCII, "ASCII"),
+        ];
 
-        private string? HoverClass;
+        // Built once, so rendering a page does not allocate thousands of identical strings.
+        private static readonly string[] HexText = BuildTable(256, i => i.ToString("X2"));
+        private static readonly string[] HexStyles = BuildTable(256, i => $"opacity: var(--byte-{i >> 4:X})");
+        private static readonly string[] HexIds = BuildTable(FileData.PageSize, i => $"hex-{i}");
+        private static readonly string[] TextIds = BuildTable(FileData.PageSize, i => $"text-{i}");
+        private static readonly string[] MapIds = BuildTable(FileData.PageSize, i => $"byte-{i}");
 
-        private FileData fileData;
+        private ElementReference fileDropContainer;
+        private ElementReference viewContainer;
+        private InputFile? inputFile;
+
+        private IJSObjectReference? fileInput;
+        private IJSObjectReference? byteView;
+
+        private FileData? fileData;
+        private TextEncoding textEncoding = TextEncoding.UTF8;
         private string? ErrorMessage;
+        private string? loadingFile;
+        private CancellationTokenSource? loading;
 
-        void OnDragEnter(DragEventArgs e) => HoverClass = "hover";
+        private int pageIndex;
+        private int pageStart;
+        private byte[] pageBytes = [];
+        private string[] pageText = [];
 
-        void OnDragLeave(DragEventArgs e) => HoverClass = string.Empty;
+        private string? searchText;
+        private string? searchStatus;
+        private string? matchedText;
+        private int matchStart = -1;
+        private int matchLength;
+        private bool scrollToMatch;
+
+        private static string[] BuildTable(int length, Func<int, string> value)
+        {
+            return Enumerable.Range(0, length).Select(value).ToArray();
+        }
 
         protected override async Task OnAfterRenderAsync(bool firstRender)
         {
-            if (!firstRender)
-                return;
-            _filePasteModule = await JSRuntime.InvokeAsync<IJSObjectReference>("import", "./js/filePaste.js");
-            _filePasteFunctionReference = await _filePasteModule.InvokeAsync<IJSObjectReference>("initializeFilePaste", fileDropContainer, inputFile?.Element);
-        }
-
-        async Task OnChange(InputFileChangeEventArgs e)
-        {
-            ErrorMessage = string.Empty;
-
-            IBrowserFile file = e.File;
-            long maxFileSize = 1024L * 1024L * 1024L * 2L;
-            using var stream = file.OpenReadStream(maxAllowedSize: maxFileSize);
-            using MemoryStream ms = new();
-            await stream.CopyToAsync(ms);
-            byte[] fileBytes = ms.ToArray();
-            fileData = new FileData(fileBytes);
-
-            // source = $"data:{file.ContentType};base64,{Convert.ToBase64String(fileBytes)}";
-
-            HoverClass = string.Empty;
-        }
-
-        private async Task OnHover(string source, int index)
-        {
-            if (index > FileData.PageSize)
-                return;
-            switch (source)
+            if (firstRender)
             {
-                case "hex":
-                    await JSRuntime.InvokeVoidAsync("addActive", "text-" + index.ToString());
-                    await JSRuntime.InvokeVoidAsync("addActive", "byte-" + index.ToString());
-                    break;
-                case "text":
-                    await JSRuntime.InvokeVoidAsync("addActive", "hex-" + index.ToString());
-                    await JSRuntime.InvokeVoidAsync("addActive", "byte-" + index.ToString());
-                    break;
-                case "byte":
-                    await JSRuntime.InvokeVoidAsync("addActive", "hex-" + index.ToString());
-                    await JSRuntime.InvokeVoidAsync("addActive", "text-" + index.ToString());
-                    break;
+                fileInput = await Initialize("./js/fileInput.js", "initializeFileInput", fileDropContainer, inputFile?.Element);
+                byteView = await Initialize("./js/byteView.js", "initializeByteView", viewContainer);
+                StateHasChanged();
+            }
+
+            if (scrollToMatch && byteView != null)
+            {
+                scrollToMatch = false;
+                await byteView.InvokeVoidAsync("scrollTo", matchStart - pageStart);
             }
         }
 
-        private async Task OnLeave(string source, int index)
+        private async Task<IJSObjectReference> Initialize(string path, string function, params object?[] args)
         {
-            if (index > FileData.PageSize)
+            await using var module = await JSRuntime.InvokeAsync<IJSObjectReference>("import", path);
+            return await module.InvokeAsync<IJSObjectReference>(function, args);
+        }
+
+        private async Task OnChange(InputFileChangeEventArgs e)
+        {
+            // The file picker reports a change with no files when it is cancelled.
+            if (e.FileCount == 0)
                 return;
-            switch (source)
+
+            loading?.Cancel();
+            using CancellationTokenSource cancellation = new();
+            loading = cancellation;
+
+            IBrowserFile file = e.GetMultipleFiles(e.FileCount)[0];
+            ErrorMessage = null;
+            loadingFile = null;
+            try
             {
-                case "hex":
-                    await JSRuntime.InvokeVoidAsync("removeActive", "text-" + index.ToString());
-                    await JSRuntime.InvokeVoidAsync("removeActive", "byte-" + index.ToString());
-                    break;
-                case "text":
-                    await JSRuntime.InvokeVoidAsync("removeActive", "hex-" + index.ToString());
-                    await JSRuntime.InvokeVoidAsync("removeActive", "byte-" + index.ToString());
-                    break;
-                case "byte":
-                    await JSRuntime.InvokeVoidAsync("removeActive", "hex-" + index.ToString());
-                    await JSRuntime.InvokeVoidAsync("removeActive", "text-" + index.ToString());
-                    break;
+                if (file.Size > MaxFileSize)
+                {
+                    ErrorMessage = $"{file.Name} is too large. The limit is {MaxFileSize >> 30} GB.";
+                    return;
+                }
+
+                loadingFile = file.Name;
+                // Release the previous file first, as the browser caps total memory.
+                CloseFile();
+                StateHasChanged();
+
+                byte[] bytes = await ReadFile((int)file.Size, cancellation.Token);
+
+                if (bytes.Length == 0)
+                {
+                    ErrorMessage = $"{file.Name} is empty.";
+                    return;
+                }
+                fileData = new FileData(bytes);
+                ShowPage(0);
+            }
+            catch (Exception) when (cancellation.IsCancellationRequested)
+            {
+                // A newer file replaced this one.
+            }
+            catch (OutOfMemoryException)
+            {
+                ErrorMessage = $"Not enough memory to open {file.Name}.";
+            }
+            catch (Exception ex) when (ex is IOException or JSException)
+            {
+                ErrorMessage = $"Could not read {file.Name}.";
+            }
+            finally
+            {
+                if (loading == cancellation)
+                {
+                    loading = null;
+                    loadingFile = null;
+                }
             }
         }
+
+        // Reads large chunks directly, which is much faster than IBrowserFile.OpenReadStream.
+        private async Task<byte[]> ReadFile(int size, CancellationToken cancellationToken)
+        {
+            byte[] bytes = new byte[size];
+            for (int offset = 0; offset < size;)
+            {
+                byte[] chunk = await fileInput!.InvokeAsync<byte[]>("read", cancellationToken, offset, Math.Min(ReadChunkSize, size - offset));
+                cancellationToken.ThrowIfCancellationRequested();
+                if (chunk.Length == 0)
+                    throw new EndOfStreamException();
+                chunk.CopyTo(bytes, offset);
+                offset += chunk.Length;
+            }
+            return bytes;
+        }
+
+        private void CloseFile()
+        {
+            fileData = null;
+            pageBytes = [];
+            pageText = [];
+            searchText = null;
+            ClearSearch();
+        }
+
+        private void ShowPage(int page)
+        {
+            if (fileData == null)
+                return;
+            pageIndex = page;
+            pageStart = page * FileData.PageSize;
+            pageBytes = fileData.PageBytes(page).ToArray();
+            pageText = fileData.PageText(page, textEncoding);
+        }
+
+        private void OnPageInput(ChangeEventArgs e)
+        {
+            if (fileData != null && int.TryParse(e.Value?.ToString(), out int page))
+                ShowPage(Math.Clamp(page, 1, fileData.PageCount) - 1);
+        }
+
+        private void SetTextEncoding(TextEncoding encoding)
+        {
+            textEncoding = encoding;
+            ClearSearch();
+            ShowPage(pageIndex);
+        }
+
+        /// <summary>The first and last pages, plus those around the current page.</summary>
+        private IEnumerable<int> VisiblePages()
+        {
+            int count = fileData?.PageCount ?? 0;
+            if (count <= MaxPageButtons)
+                return Enumerable.Range(0, count);
+
+            int first = Math.Max(0, pageIndex - PageButtonRadius);
+            int last = Math.Min(count - 1, pageIndex + PageButtonRadius);
+            return Enumerable.Range(first, last - first + 1).Prepend(0).Append(count - 1).Distinct();
+        }
+
+        private string TextClass(int position)
+        {
+            if (matchStart == -1 || position < matchStart || position >= matchStart + matchLength)
+                return "text-byte";
+            bool start = position == matchStart;
+            bool end = position == matchStart + matchLength - 1;
+            return (start, end) switch
+            {
+                (true, true) => "text-byte highlight-start highlight-end",
+                (true, false) => "text-byte highlight-start",
+                (false, true) => "text-byte highlight-end",
+                _ => "text-byte highlight",
+            };
+        }
+
+        private string MapCellClass(int index)
+        {
+            string value = pageBytes[index] switch
+            {
+                0x00 => "byte-map-cell zero",
+                < 0x20 => "byte-map-cell low",
+                < 0x80 => "byte-map-cell ascii",
+                < 0xFF => "byte-map-cell high",
+                _ => "byte-map-cell max",
+            };
+
+            int last = pageBytes.Length - 1;
+            if (index == 0)
+                value += " byte-map-cell-first";
+            if (index == Math.Min(15, last))
+                value += " byte-map-cell-top-right";
+            if (index == last - last % 16)
+                value += " byte-map-cell-bottom-left";
+            if (index == last)
+                value += " byte-map-cell-bottom-right";
+            return value;
+        }
+
+        private void ClearSearch()
+        {
+            matchStart = -1;
+            matchLength = 0;
+            scrollToMatch = false;
+            matchedText = null;
+            searchStatus = null;
+        }
+
+        /// <summary>Shows the next match, wrapping around at the end of the file.</summary>
+        private void Search()
+        {
+            int from = matchStart != -1 && matchedText == searchText ? matchStart + 1 : 0;
+            ClearSearch();
+            if (fileData == null || string.IsNullOrEmpty(searchText))
+                return;
+
+            byte[]? pattern = FileData.Encode(searchText, textEncoding);
+            int match = -1;
+            if (pattern != null)
+            {
+                match = fileData.IndexOf(pattern, from, textEncoding);
+                if (match == -1 && from > 0)
+                    match = fileData.IndexOf(pattern, 0, textEncoding);
+            }
+
+            if (match == -1)
+            {
+                searchStatus = "No matches";
+                return;
+            }
+
+            matchStart = match;
+            matchLength = pattern!.Length;
+            matchedText = searchText;
+            scrollToMatch = true;
+            if (match / FileData.PageSize != pageIndex)
+                ShowPage(match / FileData.PageSize);
+        }
+
         public async ValueTask DisposeAsync()
         {
-            if (_filePasteFunctionReference != null)
+            loading?.Cancel();
+            foreach (IJSObjectReference? reference in new[] { fileInput, byteView })
             {
-                await _filePasteFunctionReference.InvokeVoidAsync("dispose");
-                await _filePasteFunctionReference.DisposeAsync();
-            }
-
-            if (_filePasteModule != null)
-            {
-                await _filePasteModule.DisposeAsync();
-            }
-        }
-
-        public void SetPage(int pageNumber)
-        {
-            fileData.SetPage(pageNumber);
-            StateHasChanged();
-        }
-
-        public void SetTextEncoding(TextEncoding encoding)
-        {
-            FileData.SetTextEncoding(encoding);
-            StateHasChanged();
-        }
-
-        // public void Search()
-        // {
-        //     Console.WriteLine("hi");
-        //     Console.WriteLine(SearchText);
-        // }
-        // private async Task Search(Microsoft.AspNetCore.Components.ChangeEventArgs patharg)
-        // {
-        //     var path = (string)patharg.Value;
-        //     Console.WriteLine(path);
-        // }
-        //
-        // private async Task Search(KeyboardEventArgs e)
-        // {
-        //     Console.WriteLine(e.Key);
-        //     Console.WriteLine(e.Code);
-        //     Console.WriteLine(e.Repeat);
-        //     Console.WriteLine(e.Location);
-        //     Console.WriteLine(e.AltKey);
-        //     Console.WriteLine(e.CtrlKey);
-        //     Console.WriteLine(e.ShiftKey);
-        //     Console.WriteLine(e.MetaKey);
-        //     Console.WriteLine(e.Type);
-        //     Console.WriteLine(e.TimeStamp);
-        //     Console.WriteLine(e.IsComposing);
-        //     Console.WriteLine(e.CharCode);
-        // }
-
-        private readonly List<int> HighlightedChars = [];
-
-        private async Task ClearHighlight()
-        {
-            if (HighlightedChars.Count == 0)
-                return;
-            for (int i = 0; i < HighlightedChars.Count; i++)
-            {
-                int index = HighlightedChars[i];
-                await JSRuntime.InvokeVoidAsync("removeHighlight", "text-" + index.ToString());
-            }
-            HighlightedChars.Clear();
-        }
-
-        private async Task HighlightRange(int start, int length)
-        {
-            if (length == 0)
-                return;
-
-            for (int i = start; i < start + length; i++)
-            {
-                if (i == start || i == 0)
-                    await JSRuntime.InvokeVoidAsync("addClass", "text-" + i.ToString(), "highlight-start");
-                if (i == start + length - 1)
-                    await JSRuntime.InvokeVoidAsync("addClass", "text-" + i.ToString(), "highlight-end");
-                if (i != start && i != start + length - 1)
-                    await JSRuntime.InvokeVoidAsync("addClass", "text-" + i.ToString(), "highlight");
-                HighlightedChars.Add(i);
-            }
-        }
-
-        public async Task OnTextChange(ChangeEventArgs e)
-        {
-            await ClearHighlight();
-            if (e.Value == null)
-                return;
-            string? searchText = e.Value.ToString();
-            if (searchText == null)
-                return;
-
-            for (int i = 0; i < fileData.Pages.Count; i++)
-            {
-                FileData.Page page = fileData.Pages[i];
-                string text = page.Text();
-                int index = text.IndexOf(searchText);
-                if (index == -1)
+                if (reference == null)
                     continue;
-
-                if (i != fileData.PageIndex)
-                {
-                    fileData.SetPage(i);
-                    StateHasChanged();
-                }
-                await HighlightRange(index, searchText.Length);
-                return;
+                await reference.InvokeVoidAsync("dispose");
+                await reference.DisposeAsync();
             }
         }
     }
