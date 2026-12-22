@@ -1,20 +1,19 @@
 @page "/"
 
-@inject IJSRuntime JSRuntime;
+@inject IJSRuntime JSRuntime
 @implements IAsyncDisposable
 
 <h2>Visual Binary Analysis</h2>
 
 <div class="header">
-    <div @ref="fileDropContainer" class="file-drop-zone @HoverClass" @ondragenter="OnDragEnter"
-        @ondragleave="OnDragLeave" @ondragover="OnDragEnter">
-        <InputFile OnChange="@OnChange" @ref="inputFile" multiple />
+    <div @ref="fileDropContainer" class="file-drop-zone">
+        <InputFile OnChange="OnChange" @ref="inputFile" disabled="@(fileInput == null)" />
     </div>
     <div class="key">
-        @if (!fileData.Equals(default(FileData)))
+        @if (fileData != null)
         {
             <div class="key-item">
-                <div class="color-label">0x000</div>
+                <div class="color-label">0x00</div>
                 <div class="color-display zero"></div>
             </div>
 
@@ -34,7 +33,7 @@
             </div>
 
             <div class="key-item">
-                <div class="color-label">0xfff</div>
+                <div class="color-label">0xFF</div>
                 <div class="color-display max"></div>
             </div>
         }
@@ -43,83 +42,83 @@
 <div class="error-message-container">
     <p>@ErrorMessage</p>
 </div>
-@if (!fileData.Equals(default(FileData)))
+@if (loadingFile != null)
 {
-    <div class="raw-bytes-view-control">
-        <div class="bytes-counts-control">
-
-        </div>
-        <div class="hex-bytes-view-control">
-        </div>
-        <div class="text-bytes-view-control">
-            <button class="control-btn @(FileData.TextEncoding == TextEncoding.UTF8 ? "active-btn" : "")"
-                onclick="@(() => SetTextEncoding(TextEncoding.UTF8))">UTF-8</button>
-            <button class="control-btn @(FileData.TextEncoding == TextEncoding.UTF32 ? "active-btn" : "")"
-                onclick="@(() => SetTextEncoding(TextEncoding.UTF32))">UTF-32</button>
-            <button class="control-btn @(FileData.TextEncoding == TextEncoding.Unicode ? "active-btn" : "")"
-                onclick="@(() => SetTextEncoding(TextEncoding.Unicode))">Unicode</button>
-            <button class="control-btn @(FileData.TextEncoding == TextEncoding.ASCII ? "active-btn" : "")"
-                onclick="@(() => SetTextEncoding(TextEncoding.ASCII))">ASCII</button>
-            <input class="text-search" type="text" name="search" id="" placeholder="Search..." @onchange="OnTextChange">
-        </div>
-        <div class="bytes-map-control">
-
-        </div>
-    </div>
-    <div class="raw-bytes-view">
-        <div class="bytes-view">
-            <div class="byte-counts">
-                @for (int i = 0; i < fileData.CurrentPage().Hex.Length; i += 16)
-                {
-                    <span class="byte-count">
-                        @((fileData.ByteStartIndex() + i).ToString().PadLeft(8, '0'))
-                    </span>
-                }
-            </div>
-            <div class="hex-bytes-view">
-                @for (int i = 0; i < fileData.CurrentPage().Hex.Length; i++)
-                {
-                    int index = i;
-                    <span class="hex-byte" id="hex-@index" onmouseover="@(() => OnHover("hex", index))"
-                        onmouseleave="@(() => OnLeave("hex", index))"
-                        style="opacity: @Utils.GetOpacity(fileData.CurrentPage().Hex[index])">
-                        @fileData.CurrentPage().Hex[index]
-                    </span>
-                }
-            </div>
-            <div class="text-bytes-view">
-                @for (int i = 0; i < fileData.CurrentPage().Text().Length; i++)
-                {
-                    int index = i;
-                    <span class="text-byte" id="text-@index" onmouseover="@(() => OnHover("text", index))"
-                        onmouseleave="@(() => OnLeave("text", index))">
-                        @fileData.CurrentPage().Text()[index]
-                    </span>
-                }
-            </div>
-        </div>
-
-        <div class="bytes-map">
-            @for (int i = 0; i < fileData.CurrentPage().Bytes.Length; i++)
-            {
-                int index = i;
-                <div class="byte-map-cell @(index == 0 ? "byte-map-cell-first" : "") @(index == 15 || (fileData.CurrentPage().Bytes.Length < 16 && index == fileData.CurrentPage().Bytes.Length - 1)? "byte-map-cell-top-right" : "") @(index + 16 > fileData.CurrentPage().Bytes.Length - 1 && index % 16 == 0 ? "byte-map-cell-bottom-left" : "") @((index + 16 > fileData.CurrentPage().Bytes.Length - 1 && (index + 1) % 16 == 0) || index == fileData.CurrentPage().Bytes.Length - 1 ? "byte-map-cell-bottom-right" : "") @(fileData.CurrentPage().Bytes[index] == 0 ? "zero" : fileData.CurrentPage().Bytes[index] >= 1 && fileData.CurrentPage().Bytes[index] <= 31 ? "low" : fileData.CurrentPage().Bytes[index] >= 32 && fileData.CurrentPage().Bytes[index] <= 127 ? "ascii" : fileData.CurrentPage().Bytes[index] > 127 && fileData.CurrentPage().Bytes[index] <= 255 ? "high" : "max")"
-                    id="byte-@index" onmouseover="@(() => OnHover("byte", index))"
-                    onmouseleave="@(() => OnLeave("byte", index))"></div>
-            }
-        </div>
-    </div>
-    @if (fileData.Pages.Count > 1)
-    {
-        <div class="page-numbers">
-            @for (int i = 0; i < fileData.Pages.Count; i++)
-            {
-                int pageIndex = i;
-                <button class="page-number @(pageIndex == fileData.PageIndex ? "active-page" : "")"
-                    onclick="@(() => SetPage(pageIndex))">
-                    @(pageIndex + 1)
-                </button>
-            }
-        </div>
-    }
+    <p class="status-message">Loading @loadingFile...</p>
 }
+<div @ref="viewContainer">
+    @if (fileData != null)
+    {
+        <div class="raw-bytes-view-control">
+            <div class="bytes-counts-control">
+
+            </div>
+            <div class="hex-bytes-view-control">
+            </div>
+            <div class="text-bytes-view-control">
+                @foreach (var (encoding, label) in Encodings)
+                {
+                    <button class="control-btn @(textEncoding == encoding ? "active-btn" : "")"
+                        @onclick="() => SetTextEncoding(encoding)">@label</button>
+                }
+                <form class="search-form" @onsubmit="Search">
+                    <input class="text-search" type="text" name="search" placeholder="Search..." autocomplete="off"
+                        title="Press Enter to find the next match" @bind="searchText">
+                </form>
+            </div>
+            <div class="bytes-map-control">
+                @searchStatus
+            </div>
+        </div>
+        <div class="raw-bytes-view">
+            <div class="bytes-view">
+                <div class="byte-counts">
+                    @for (int i = 0; i < pageBytes.Length; i += 16)
+                    {
+                        <span class="byte-count">@((pageStart + i).ToString("D8"))</span>
+                    }
+                </div>
+                <div class="hex-bytes-view">
+                    @for (int i = 0; i < pageBytes.Length; i++)
+                    {
+                        <span class="hex-byte" id="@HexIds[i]" style="@HexStyles[pageBytes[i]]">@HexText[pageBytes[i]]</span>
+                    }
+                </div>
+                <div class="text-bytes-view">
+                    @for (int i = 0; i < pageText.Length; i++)
+                    {
+                        <span class="@TextClass(pageStart + i)" id="@TextIds[i]">@pageText[i]</span>
+                    }
+                </div>
+            </div>
+
+            <div class="bytes-map">
+                @for (int i = 0; i < pageBytes.Length; i++)
+                {
+                    <div class="@MapCellClass(i)" id="@MapIds[i]"></div>
+                }
+            </div>
+        </div>
+        @if (fileData.PageCount > 1)
+        {
+            <div class="page-numbers">
+                @{ int previous = -1; }
+                @foreach (int page in VisiblePages())
+                {
+                    if (page > previous + 1)
+                    {
+                        <span class="page-gap">...</span>
+                    }
+                    previous = page;
+                    <button class="page-number @(page == pageIndex ? "active-page" : "")"
+                        @onclick="() => ShowPage(page)">@(page + 1)</button>
+                }
+                @if (fileData.PageCount > MaxPageButtons)
+                {
+                    <input class="page-input" type="number" min="1" max="@fileData.PageCount" placeholder="Page"
+                        aria-label="Go to page" @onchange="OnPageInput">
+                }
+            </div>
+        }
+    }
+</div>
