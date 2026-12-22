@@ -149,13 +149,6 @@
     height: 17px;
 }
 
-.text-byte,
-.hex-byte,
-.byte-map-cell {
-    transition: 0.05s;
-}
-
-
 .file-drop-zone,
 .bytes-map,
 .zero {
